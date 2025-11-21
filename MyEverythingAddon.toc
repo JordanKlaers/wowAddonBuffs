@@ -1,0 +1,14 @@
+## Interface: 120000
+## Version: 1.0.2
+## Title: MyEverythingAddon
+## Notes: My first addon
+## Author: YourName
+## SavedVariables: MyEverythingAddonDB
+## OptionalDeps: LibGetFrame-1.0
+
+embeds.xml
+MyEverythingAddon.lua
+Soundpaths.lua
+reskinHotsToBars.lua
+reskinHots.lua
+KeyDetector.lua
