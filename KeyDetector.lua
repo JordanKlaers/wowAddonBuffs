@@ -2,10 +2,13 @@
 -- Detects last key pressed and checks if mouse is over a party frame
 
 local KeyDetector = CreateFrame("Frame")
-local lastKey = "None"
+local keyPressData = {
+    lastKey = nil,
+    lastKeyPressTime = 0
+}
+
 local mouseOverFrame = nil
 local mouseOverUnit = nil
-local lastKeyPressTime = 0
 
 -- Record keeping for buff slots on each party member
 local recordKeeping = {
@@ -65,7 +68,7 @@ unitText:SetText("Unit: None")
 
 -- Function to update the display
 local function UpdateDisplay()
-    keyText:SetText("Last Key: " .. (lastKey or "None"))
+    keyText:SetText("Last Key: " .. (keyPressData.lastKey or "None"))
     mouseText:SetText("Mouse Over: " .. (mouseOverFrame and mouseOverFrame:GetName() or "None"))
     unitText:SetText("Unit: " .. (mouseOverUnit or "None"))
 end
@@ -103,9 +106,11 @@ local function RepositionAllBuffs()
     for partyNum = 1, 5 do
         local partyUnit = "party" .. partyNum
         local buffs = buffFramesByParty[partyUnit]
-        -- DevTool:AddData(buffs, "repositioning all buffs")
-
+        local result = {
+            palcements = {}
+        }
         if buffs and #buffs > 0 then
+            DevTool:AddData(buffs, "calculating shift for existing buffs")
             -- Store all buff positions first
             local buffPositions = {}
             for i = 1, #buffs do
@@ -122,9 +127,9 @@ local function RepositionAllBuffs()
                     }
                 end
             end
-            if partyNum == 2 then
-                DevTool:AddData(buffPositions, "buff positions for " .. partyUnit)
-            end
+            -- if partyNum == 2 then
+            --     DevTool:AddData(buffPositions, "buff positions for " .. partyUnit)
+            -- end
             -- Track which slots are taken
             local slotAssignments = {}  -- Maps buff index to target slot
             local slotsOccupied = {}    -- Tracks which slots are already assigned
@@ -133,16 +138,22 @@ local function RepositionAllBuffs()
             for i, buffData in ipairs(buffs) do
                 local targetSlot = nil
 
-                if buffData.keyPressed == "R" then
+                if buffData.frame.keyPressed == "R" then
+                    result['palcements'][#result['palcements'] + 1] = {
+                        buff = buffData,
+                        frame = buffData.frame,
+                        slot = 1,
+                        immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. buffData.keyPressed .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. buffData.frame.keyPressed
+                    }
                     targetSlot = 1
-                elseif buffData.keyPressed then
-                    -- Any other key - find next available slot starting from 2
-                    for slot = 2, #buffs do
-                        if not slotsOccupied[slot] then
-                            targetSlot = slot
-                            break
-                        end
-                    end
+                elseif buffData.frame.keyPressed == "F" then
+                    targetSlot = 2
+                    result['palcements'][#result['palcements'] + 1] = {
+                        buff = buffData,
+                        frame = buffData.frame,
+                        slot = 2,
+                        immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. buffData.keyPressed .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. buffData.frame.keyPressed
+                    }
                 end
 
                 if targetSlot then
@@ -157,6 +168,12 @@ local function RepositionAllBuffs()
                     -- Find next available slot
                     for slot = 1, #buffs do
                         if not slotsOccupied[slot] then
+                            result['palcements'][#result['palcements'] + 1] = {
+                                buff = buffData,
+                                frame = buffData.frame,
+                                slot = slot,
+                                immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. buffData.keyPressed .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. buffData.frame.keyPressed
+                            }
                             slotAssignments[i] = slot
                             slotsOccupied[slot] = true
                             break
@@ -166,25 +183,30 @@ local function RepositionAllBuffs()
             end
 
             DevTool:AddData({
-                buffs = buffs,
-                slotAssignments = slotAssignments
+                result = result,
+                slotAssignments = slotAssignments,
+                slotsOccupied = slotsOccupied,
+                buffs = buffs
             }, "Slot assignments for " .. partyUnit)
 
             -- Third pass: Move buffs to their assigned slots
             for i, buffData in ipairs(buffs) do
                 local targetSlot = slotAssignments[i]
-
-                if targetSlot and buffData.index ~= targetSlot and buffPositions[targetSlot] then
+                -- TODO: Maybe dont use buff positions, instead use the slot number to calculate the position
+                if targetSlot then
                     local currentFrame = buffData.frame
-                    local targetPos = buffPositions[targetSlot]
-
                     DevTool:AddData({
-                        partyUnit = partyUnit,
-                        buffName = buffData.name,
-                        keyPressed = buffData.keyPressed or "none",
-                        currentIndex = buffData.index,
-                        targetSlot = targetSlot
-                    }, "Repositioning buff")
+                        targetSlot = targetSlot,
+                        buffPositions = buffPositions,
+                        buffData = buffData,
+                    }, 'repositioning buff')
+                    -- DevTool:AddData({
+                    --     partyUnit = partyUnit,
+                    --     buffName = buffData.name,
+                    --     keyPressed = buffData.keyPressed or "none",
+                    --     currentIndex = buffData.index,
+                    --     targetSlot = targetSlot
+                    -- }, "Repositioning buff")
 
                     -- Move the buff to the target slot position
                     -- currentFrame:ClearAllPoints()
@@ -212,37 +234,38 @@ local function handleAuraUpdates(_, event, unit, data)
         isUserAction = true
     end
 
-    DevTool:AddData({
-        event = event,
-        unit = unit,
-        isUserAction = isUserAction,
-        keyPressed = lastKey,
-        hasAddedAuras = data and data.addedAuras ~= nil,
-        hasUpdatedAuras = data and data.updatedAuraInstanceIDs ~= nil
-    }, "Event Info: " .. (unit or "unknown"))
+    -- DevTool:AddData({
+    --     event = event,
+    --     unit = unit,
+    --     isUserAction = isUserAction,
+    --     keyPressed = keyPressData.lastKey,
+    --     hasAddedAuras = data and data.addedAuras ~= nil,
+    --     hasUpdatedAuras = data and data.updatedAuraInstanceIDs ~= nil
+    -- }, "Event Info: " .. (unit or "unknown"))
 
-    -- Store previous state before scanning
-    local previousBuffFrames = {}
-    for partyUnit, buffs in pairs(buffFramesByParty) do
-        previousBuffFrames[partyUnit] = {}
-        for i, buffData in ipairs(buffs) do
-            previousBuffFrames[partyUnit][i] = buffData
+    -- Build a map of auraInstanceID to keyPressed from data.addedAuras
+    local newAuraKeys = {}
+    if isUserAction and data.addedAuras then
+        for _, auraInfo in ipairs(data.addedAuras) do
+            if auraInfo.auraInstanceID then
+                newAuraKeys[auraInfo.auraInstanceID] = keyPressData.lastKey
+            end
         end
     end
 
+    -- Store previous state before scanning (map by auraInstanceID)
+    local previousBuffMap = {}
+    for partyUnit, buffs in pairs(buffFramesByParty) do
+        for _, buffData in ipairs(buffs) do
+            if buffData.auraInstanceID then
+                previousBuffMap[buffData.auraInstanceID] = buffData
+            end
+        end
+    end
 
     -- Collect current state of all buffs on all party frames
     for partyNum = 1, 5 do
         local partyUnit = "party" .. partyNum
-        local previousBuffs = previousBuffFrames[partyUnit] or {}
-
-        -- Build a map of previous buffs by frameName for quick lookup
-        local previousBuffMap = {}
-        for _, prevBuff in ipairs(previousBuffs) do
-            if prevBuff.frameName then
-                previousBuffMap[prevBuff.frameName] = prevBuff
-            end
-        end
 
         -- Clear and rebuild the buff list for this party member
         buffFramesByParty[partyUnit] = {}
@@ -253,25 +276,29 @@ local function handleAuraUpdates(_, event, unit, data)
             local buffFrame = _G[buffFrameName]
 
             if buffFrame and buffFrame:IsShown() then
+                -- Get auraInstanceID from the buff frame
+                local auraInstanceID = buffFrame.auraInstanceID
+
                 -- Create buff data
                 local buffData = {
                     frame = buffFrame,
                     frameName = buffFrameName,
-                    index = buffIndex
+                    index = buffIndex,
+                    auraInstanceID = auraInstanceID
                 }
 
-                -- Check if this buff existed before (by frameName)
-                local previousBuff = previousBuffMap[buffFrameName]
+                -- Check if this auraInstanceID existed before
+                local previousBuff = previousBuffMap[auraInstanceID]
                 if previousBuff then
                     -- Preserve keyPressed and addedAt from previous state
                     buffData.keyPressed = previousBuff.keyPressed
                     buffData.addedAt = previousBuff.addedAt
-                else
-                    -- This is a new buff - associate key if it's a user action
-                    if isUserAction then
-                        buffData.keyPressed = lastKey
-                        buffData.addedAt = GetTime()
-                    end
+                    buffFrame.keyPressed = previousBuff.keyPressed
+                elseif newAuraKeys[auraInstanceID] then
+                    -- This is a newly added aura - assign the key
+                    buffFrame.keyPressed = newAuraKeys[auraInstanceID]
+                    buffData.keyPressed = newAuraKeys[auraInstanceID]
+                    buffData.addedAt = GetTime()
                 end
 
                 table.insert(buffFramesByParty[partyUnit], buffData)
@@ -286,61 +313,62 @@ local function handleAuraUpdates(_, event, unit, data)
     local changes = {}
     local hasChanges = false
 
-    for partyNum = 1, 5 do
-        local partyUnit = "party" .. partyNum
-        local currentBuffs = buffFramesByParty[partyUnit]
-        local previousBuffs = previousBuffFrames[partyUnit] or {}
+    -- Build sets of current and previous auraInstanceIDs
+    local currentAuraIDs = {}
+    local previousAuraIDs = {}
 
-        -- Detect added buffs (by frameName)
-        for _, currentBuff in ipairs(currentBuffs) do
-            local foundInPrevious = false
-            for _, prevBuff in ipairs(previousBuffs) do
-                if currentBuff.frameName == prevBuff.frameName then
-                    foundInPrevious = true
-                    break
-                end
-            end
-
-            if not foundInPrevious then
-                hasChanges = true
-                table.insert(changes, {
-                    type = "added",
+    for partyUnit, buffs in pairs(buffFramesByParty) do
+        for _, buffData in ipairs(buffs) do
+            if buffData.auraInstanceID then
+                currentAuraIDs[buffData.auraInstanceID] = {
                     partyUnit = partyUnit,
-                    buff = currentBuff
-                })
+                    buff = buffData
+                }
             end
         end
+    end
 
-        -- Detect removed buffs (by frameName)
-        for _, prevBuff in ipairs(previousBuffs) do
-            local foundInCurrent = false
-            for _, currentBuff in ipairs(currentBuffs) do
-                if prevBuff.frameName == currentBuff.frameName then
-                    foundInCurrent = true
-                    break
-                end
-            end
+    for auraInstanceID, buffData in pairs(previousBuffMap) do
+        previousAuraIDs[auraInstanceID] = true
+    end
 
-            if not foundInCurrent then
-                hasChanges = true
-                table.insert(changes, {
-                    type = "removed",
-                    partyUnit = partyUnit,
-                    buff = prevBuff
-                })
-            end
+    -- Detect added buffs (by auraInstanceID)
+    for auraInstanceID, data in pairs(currentAuraIDs) do
+        if not previousAuraIDs[auraInstanceID] then
+            hasChanges = true
+            table.insert(changes, {
+                type = "added",
+                partyUnit = data.partyUnit,
+                buff = data.buff
+            })
+        end
+    end
+
+    -- Detect removed buffs (by auraInstanceID)
+    for auraInstanceID, _ in pairs(previousAuraIDs) do
+        if not currentAuraIDs[auraInstanceID] then
+            hasChanges = true
+            local buffData = previousBuffMap[auraInstanceID]
+            table.insert(changes, {
+                type = "removed",
+                auraInstanceID = auraInstanceID,
+                buff = buffData
+            })
         end
     end
 
     -- Log the changes
     if hasChanges then
+        local result = ""
+        for index, changes in ipairs(changes) do
+            result = "index: " .. index .. " | Buff auraInstanceID: " .. changes.buff.auraInstanceID .. " | Buff Key: " .. changes.buff.keyPressed .. " | Frame auraInstanceID: " .. changes.buff.frame.auraInstanceID .. " | Frame Key: " .. changes.buff.frame.keyPressed
+        end
+        --DevTool:AddData(result, "Buff Changes Detected")
         DevTool:AddData({
-            event = event,
-            unit = unit,
+            originalValues = result,
             changes = changes,
             currentState = buffFramesByParty
         }, "Buff Changes Detected")
-
         -- Reposition buffs after changes detected
         RepositionAllBuffs()
     end
@@ -351,8 +379,8 @@ end
 -- Register for key events
 KeyDetector:SetPropagateKeyboardInput(true)
 KeyDetector:SetScript("OnKeyDown", function(self, key)
-    lastKey = key
-    lastKeyPressTime = GetTime()
+    keyPressData.lastKey = key
+    keyPressData.lastKeyPressTime = GetTime()
     CheckMouseOverFrame()
 end)
 
@@ -368,9 +396,35 @@ end)
 
 
 KeyDetector:RegisterEvent("UNIT_AURA")
+KeyDetector:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 
-KeyDetector:SetScript("OnEvent", function(...)
-    handleAuraUpdates(...)
+local function doop(event, unit, cast, spellId)
+    if (unit == "player") then
+        DevTool:AddData({
+            unit = unit,
+            cast = cast,
+            spellId = spellId
+        }, "SPELLCAST_SUCCEEDED") 
+    end
+end
+
+local function donk(_, event, unit, data)
+    if (data and data.addedAuras) then
+        for _, auraInfo in ipairs(data.addedAuras) do
+            DevTool:AddData({
+                auraInfo = auraInfo,
+            }, "AURA INFO")
+        end
+    end
+end
+
+KeyDetector:SetScript("OnEvent", function(self, event, ...)
+    if (event == "UNIT_AURA") then
+        handleAuraUpdates(self, event,...)
+    end
+    if (event == "UNIT_SPELLCAST_SUCCEEDED") then
+        doop(event, ...)
+    end
 end)
 
 -- Slash commands
@@ -401,3 +455,21 @@ end
 
 print("|cFF00FF00[KeyDetector]|r Loaded! Use /keydetector or /kd for commands")
 
+--[[
+    Buff Changes Detected
+        previousBuffMap[auraInstanceID][1] shows:
+            - auraInstanceID == 8734
+            - keyPressed == "F"
+            - frame.auraInstanceID == 8734
+            - frame.keyPressed == "F"
+    Calculating shift for existing buffs show the same information
+    When I press "R" to apply rejuvination, the buff changes detected
+        previousBuffMap[auraInstanceID][1] shows:
+            - auraInstanceID == 11777
+            - keyPressed == "R"
+            - frame.auraInstanceID == 11777
+            - frame.keyPressed == "R"
+    
+
+
+]]
