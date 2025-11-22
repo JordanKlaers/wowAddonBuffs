@@ -1,14 +1,17 @@
 -- Key Detector Addon
 -- Detects last key pressed and checks if mouse is over a party frame
-
+local saveNextAura = false
 local KeyDetector = CreateFrame("Frame")
 local keyPressData = {
     lastKey = nil,
     lastKeyPressTime = 0,
     lastSuccessfulSpellId = nil,
-    successfulSpellIds = {}  -- List of spellIds for queued spells
+    successfulSpellIds = {},  -- List of spellIds for queued spells
+    keysAwaitingBuffPairing = {},
+    pendingKey = nil,  -- Key waiting for spell validation
+    pendingKeyData = nil  -- Data associated with pending key
 }
-
+local lastAura = nil
 local batchFrame = CreateFrame("Frame")
 local pendingUpdates = {}
 local batchScheduled = false
@@ -143,8 +146,8 @@ local function RepositionAllBuffs()
             -- First pass: Assign buffs with keyPressed to their target slots
             for i, buffData in ipairs(buffs) do
                 local targetSlot = nil
-
-                if buffData.frame.keyPressed == "R" or buffData.frame.spellId == 774 then
+                local keyData = buffData.frame.keyData
+                if keyData and keyData.spellId == 774 then
                     result['palcements'][#result['palcements'] + 1] = {
                         buff = buffData,
                         frame = buffData.frame,
@@ -152,7 +155,7 @@ local function RepositionAllBuffs()
                         immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. (buffData.keyPressed or "none") .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. (buffData.frame.keyPressed or "none")
                     }
                     targetSlot = 1
-                elseif buffData.frame.keyPressed == "F" or buffData.frame.spellId == 8936 then
+                elseif keyData and keyData.spellId == 8936 then
                     targetSlot = 2
                     result['palcements'][#result['palcements'] + 1] = {
                         buff = buffData,
@@ -160,7 +163,7 @@ local function RepositionAllBuffs()
                         slot = 2,
                         immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. (buffData.keyPressed or "none") .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. (buffData.frame.keyPressed or "none")
                     }
-                elseif buffData.frame.keyPressed == "F" or buffData.frame.spellId == 33763 then
+                elseif keyData and keyData.spellId == 33763 then
                     targetSlot = 3
                     result['palcements'][#result['palcements'] + 1] = {
                         buff = buffData,
@@ -168,7 +171,7 @@ local function RepositionAllBuffs()
                         slot = 2,
                         immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. (buffData.keyPressed or "none") .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. (buffData.frame.keyPressed or "none")
                     }
-                elseif buffData.frame.keyPressed == "F" or buffData.frame.spellId == 48438 then
+                elseif keyData and keyData.spellId == 48438 then
                     targetSlot = 4
                     result['palcements'][#result['palcements'] + 1] = {
                         buff = buffData,
@@ -239,149 +242,149 @@ local function handleAuraUpdatesImmediate(event, unit, data, sharedSpellId)
     end
 
     -- Build a map of auraInstanceID to spellId from data.addedAuras
-    local newAuraSpells = {}
-    if isUserAction and data.addedAuras then
-        --by pulling the spell id here, its assumed all added auras of this event are from the same spell (like wild growth)
-        for _, auraInfo in ipairs(data.addedAuras) do
-            if auraInfo.auraInstanceID then
-                -- Use the shared spellId from the batch
-                if sharedSpellId then
-                    newAuraSpells[auraInfo.auraInstanceID] = sharedSpellId
-                    DevTool:AddData({
-                        auraInfo = auraInfo,
-                        assignedSpellId = sharedSpellId,
-                        remainingInQueue = #keyPressData.successfulSpellIds
-                    }, "AURA added - Assigned spellId from queue")
-                end
-            end
-        end
-    end
-    -- Store previous state before scanning (map by auraInstanceID)
-    local previousBuffMap = {}
-    for partyUnit, buffs in pairs(buffFramesByParty) do
-        for _, buffData in ipairs(buffs) do
-            if buffData.auraInstanceID then
-                previousBuffMap[buffData.auraInstanceID] = buffData
-            end
-        end
-    end
+    -- local newAuraSpells = {}
+    -- if isUserAction and data.addedAuras then
+    --     --by pulling the spell id here, its assumed all added auras of this event are from the same spell (like wild growth)
+    --     for _, auraInfo in ipairs(data.addedAuras) do
+    --         if auraInfo.auraInstanceID then
+    --             -- Use the shared spellId from the batch
+    --             if sharedSpellId then
+    --                 newAuraSpells[auraInfo.auraInstanceID] = sharedSpellId
+    --                 DevTool:AddData({
+    --                     auraInfo = auraInfo,
+    --                     assignedSpellId = sharedSpellId,
+    --                     remainingInQueue = #keyPressData.successfulSpellIds
+    --                 }, "AURA added - Assigned spellId from queue")
+    --             end
+    --         end
+    --     end
+    -- end
+    -- -- Store previous state before scanning (map by auraInstanceID)
+    -- local previousBuffMap = {}
+    -- for partyUnit, buffs in pairs(buffFramesByParty) do
+    --     for _, buffData in ipairs(buffs) do
+    --         if buffData.auraInstanceID then
+    --             previousBuffMap[buffData.auraInstanceID] = buffData
+    --         end
+    --     end
+    -- end
 
-    -- Collect current state of all buffs on all party frames
-    for partyNum = 1, 5 do
-        local partyUnit = "party" .. partyNum
+    -- -- Collect current state of all buffs on all party frames
+    -- for partyNum = 1, 5 do
+    --     local partyUnit = "party" .. partyNum
 
-        -- Clear and rebuild the buff list for this party member
-        buffFramesByParty[partyUnit] = {}
+    --     -- Clear and rebuild the buff list for this party member
+    --     buffFramesByParty[partyUnit] = {}
 
-        -- Scan all buff frames for this party member
-        for buffIndex = 1, 32 do
-            local buffFrameName = "CompactPartyFrameMember" .. partyNum .. "Buff" .. buffIndex
-            local buffFrame = _G[buffFrameName]
+    --     -- Scan all buff frames for this party member
+    --     for buffIndex = 1, 32 do
+    --         local buffFrameName = "CompactPartyFrameMember" .. partyNum .. "Buff" .. buffIndex
+    --         local buffFrame = _G[buffFrameName]
 
-            if buffFrame and buffFrame:IsShown() then
-                -- Get auraInstanceID from the buff frame
-                local auraInstanceID = buffFrame.auraInstanceID
+    --         if buffFrame and buffFrame:IsShown() then
+    --             -- Get auraInstanceID from the buff frame
+    --             local auraInstanceID = buffFrame.auraInstanceID
 
-                -- Create buff data
-                local buffData = {
-                    frame = buffFrame,
-                    frameName = buffFrameName,
-                    index = buffIndex,
-                    auraInstanceID = auraInstanceID
-                }
+    --             -- Create buff data
+    --             local buffData = {
+    --                 frame = buffFrame,
+    --                 frameName = buffFrameName,
+    --                 index = buffIndex,
+    --                 auraInstanceID = auraInstanceID
+    --             }
 
-                -- Check if this auraInstanceID existed before
-                local previousBuff = previousBuffMap[auraInstanceID]
-                if previousBuff then
-                    -- Preserve spellId and addedAt from previous state
-                    buffData.spellId = previousBuff.spellId
-                    buffData.addedAt = previousBuff.addedAt
-                    buffFrame.spellId = previousBuff.spellId
-                elseif newAuraSpells[auraInstanceID] then
-                    -- This is a newly added aura - assign the spellId
-                    buffFrame.spellId = newAuraSpells[auraInstanceID]
-                    buffData.spellId = newAuraSpells[auraInstanceID]
-                    buffData.addedAt = GetTime()
-                elseif sharedSpellId then
-                    -- This might be a new buff from the same spell batch
-                    buffFrame.spellId = sharedSpellId
-                    buffData.spellId = sharedSpellId
-                    buffData.addedAt = GetTime()
-                end
+    --             -- Check if this auraInstanceID existed before
+    --             local previousBuff = previousBuffMap[auraInstanceID]
+    --             if previousBuff then
+    --                 -- Preserve spellId and addedAt from previous state
+    --                 buffData.spellId = previousBuff.spellId
+    --                 buffData.addedAt = previousBuff.addedAt
+    --                 buffFrame.spellId = previousBuff.spellId
+    --             elseif newAuraSpells[auraInstanceID] then
+    --                 -- This is a newly added aura - assign the spellId
+    --                 buffFrame.spellId = newAuraSpells[auraInstanceID]
+    --                 buffData.spellId = newAuraSpells[auraInstanceID]
+    --                 buffData.addedAt = GetTime()
+    --             elseif sharedSpellId then
+    --                 -- This might be a new buff from the same spell batch
+    --                 buffFrame.spellId = sharedSpellId
+    --                 buffData.spellId = sharedSpellId
+    --                 buffData.addedAt = GetTime()
+    --             end
 
-                table.insert(buffFramesByParty[partyUnit], buffData)
-            else
-                -- Buffs are sequential, stop when we hit a hidden one
-                break
-            end
-        end
-    end
+    --             table.insert(buffFramesByParty[partyUnit], buffData)
+    --         else
+    --             -- Buffs are sequential, stop when we hit a hidden one
+    --             break
+    --         end
+    --     end
+    -- end
 
-    -- Compare current state vs previous state to detect changes
-    local changes = {}
-    local hasChanges = false
+    -- -- Compare current state vs previous state to detect changes
+    -- local changes = {}
+    -- local hasChanges = false
 
-    -- Build sets of current and previous auraInstanceIDs
-    local currentAuraIDs = {}
-    local previousAuraIDs = {}
+    -- -- Build sets of current and previous auraInstanceIDs
+    -- local currentAuraIDs = {}
+    -- local previousAuraIDs = {}
 
-    for partyUnit, buffs in pairs(buffFramesByParty) do
-        for _, buffData in ipairs(buffs) do
-            if buffData.auraInstanceID then
-                currentAuraIDs[buffData.auraInstanceID] = {
-                    partyUnit = partyUnit,
-                    buff = buffData
-                }
-            end
-        end
-    end
+    -- for partyUnit, buffs in pairs(buffFramesByParty) do
+    --     for _, buffData in ipairs(buffs) do
+    --         if buffData.auraInstanceID then
+    --             currentAuraIDs[buffData.auraInstanceID] = {
+    --                 partyUnit = partyUnit,
+    --                 buff = buffData
+    --             }
+    --         end
+    --     end
+    -- end
 
-    for auraInstanceID, buffData in pairs(previousBuffMap) do
-        previousAuraIDs[auraInstanceID] = true
-    end
+    -- for auraInstanceID, buffData in pairs(previousBuffMap) do
+    --     previousAuraIDs[auraInstanceID] = true
+    -- end
 
-    -- Detect added buffs (by auraInstanceID)
-    for auraInstanceID, data in pairs(currentAuraIDs) do
-        if not previousAuraIDs[auraInstanceID] then
-            hasChanges = true
-            table.insert(changes, {
-                type = "added",
-                partyUnit = data.partyUnit,
-                buff = data.buff
-            })
-        end
-    end
+    -- -- Detect added buffs (by auraInstanceID)
+    -- for auraInstanceID, data in pairs(currentAuraIDs) do
+    --     if not previousAuraIDs[auraInstanceID] then
+    --         hasChanges = true
+    --         table.insert(changes, {
+    --             type = "added",
+    --             partyUnit = data.partyUnit,
+    --             buff = data.buff
+    --         })
+    --     end
+    -- end
 
-    -- Detect removed buffs (by auraInstanceID)
-    for auraInstanceID, _ in pairs(previousAuraIDs) do
-        if not currentAuraIDs[auraInstanceID] then
-            hasChanges = true
-            local buffData = previousBuffMap[auraInstanceID]
-            table.insert(changes, {
-                type = "removed",
-                auraInstanceID = auraInstanceID,
-                buff = buffData
-            })
-        end
-    end
+    -- -- Detect removed buffs (by auraInstanceID)
+    -- for auraInstanceID, _ in pairs(previousAuraIDs) do
+    --     if not currentAuraIDs[auraInstanceID] then
+    --         hasChanges = true
+    --         local buffData = previousBuffMap[auraInstanceID]
+    --         table.insert(changes, {
+    --             type = "removed",
+    --             auraInstanceID = auraInstanceID,
+    --             buff = buffData
+    --         })
+    --     end
+    -- end
 
-    -- Log the changes
-    if hasChanges then
-        local result = ""
-        for index, changes in ipairs(changes) do
-            result = "index: " .. index .. " | Buff auraInstanceID: " .. changes.buff.auraInstanceID .. " | Buff Key: " .. (changes.buff.keyPressed or "none") .. " | Frame auraInstanceID: " .. changes.buff.frame.auraInstanceID .. " | Frame Key: " .. (changes.buff.frame.keyPressed or "none")
-        end
-        --DevTool:AddData(result, "Buff Changes Detected")
-        -- DevTool:AddData({
-        --     originalValues = result,
-        --     changes = changes,
-        --     currentState = buffFramesByParty
-        -- }, "Buff Changes Detected")
-        -- Reposition buffs after changes detected
-        -- RepositionAllBuffs()
+    -- -- Log the changes
+    -- if hasChanges then
+    --     local result = ""
+    --     for index, changes in ipairs(changes) do
+    --         result = "index: " .. index .. " | Buff auraInstanceID: " .. changes.buff.auraInstanceID .. " | Buff Key: " .. (changes.buff.keyPressed or "none") .. " | Frame auraInstanceID: " .. changes.buff.frame.auraInstanceID .. " | Frame Key: " .. (changes.buff.frame.keyPressed or "none")
+    --     end
+    --     --DevTool:AddData(result, "Buff Changes Detected")
+    --     -- DevTool:AddData({
+    --     --     originalValues = result,
+    --     --     changes = changes,
+    --     --     currentState = buffFramesByParty
+    --     -- }, "Buff Changes Detected")
+    --     -- Reposition buffs after changes detected
+    --     -- RepositionAllBuffs()
 
-    end
-    return hasChanges
+    -- end
+    -- return hasChanges
 end
 
 local function processBatchedUpdates()
@@ -443,9 +446,36 @@ KeyDetector:SetPropagateKeyboardInput(true)
 KeyDetector:SetScript("OnKeyDown", function(self, key)
     keyPressData.lastKey = key
     keyPressData.lastKeyPressTime = GetTime()
+    
+    -- Check if this is one of our tracked keys
+    if key == "R" or key == "F" or key == "3" or key == "5" then
+        keyPressData.pendingKey = key
+        keyPressData.pendingKeyData = {
+            key = key,
+            pressTime = GetTime(),
+            status = "raw_key_press"
+        }
+        DevTool:AddData({
+            key = key,
+            pressTime = keyPressData.pendingKeyData.pressTime
+        }, "KEY PRESSED")
+    end
+    
     CheckMouseOverFrame()
 end)
-
+local function deepClone(original)
+    local copy
+    if type(original) == 'table' then
+        copy = {}
+        for key, value in next, original, nil do
+            copy[deepClone(key)] = deepClone(value)
+        end
+        setmetatable(copy, deepClone(getmetatable(original)))
+    else -- number, string, boolean, etc
+        copy = original
+    end
+    return copy
+end
 -- Update mouse position periodically
 local elapsed = 0
 KeyDetector:SetScript("OnUpdate", function(self, delta)
@@ -461,62 +491,335 @@ KeyDetector:RegisterEvent("UNIT_AURA")
 KeyDetector:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
 KeyDetector:RegisterEvent("UNIT_SPELLCAST_START")
 
+KeyDetector:RegisterEvent("UNIT_SPELLCAST_FAILED")
+KeyDetector:RegisterEvent("UNIT_SPELLCAST_STOP")
+
+local function donk(_, event, unit, data)
+    if not unit:find("party") and not unit:find("player") then return end
+    local isUserAction = false
+
+    if data and (data.addedAuras or data.updatedAuraInstanceIDs) then
+        isUserAction = true
+    end
+
+    local previousBuffFrames = {}
+    for partyUnit, buffs in pairs(buffFramesByParty) do
+        previousBuffFrames[partyUnit] = #buffs  -- Store the count of buffs for each party
+    end
+    -- Store previous state before scanning (map by auraInstanceID)
+    local previousBuffMap = {}
+    for partyUnit, buffs in pairs(buffFramesByParty) do
+        for _, buffData in ipairs(buffs) do
+            if buffData.auraInstanceID then
+                previousBuffMap[buffData.auraInstanceID] = buffData
+            end
+        end
+    end
+
+    -- Collect current state of all buffs on all party frames
+    for partyNum = 1, 5 do
+        local partyUnit = "party" .. partyNum
+
+        -- Clear and rebuild the buff list for this party member
+        buffFramesByParty[partyUnit] = {}
+
+        -- Scan all buff frames for this party member
+        for buffIndex = 1, 32 do
+            local buffFrameName = "CompactPartyFrameMember" .. partyNum .. "Buff" .. buffIndex
+            local buffFrame = _G[buffFrameName]
+
+            if buffFrame and buffFrame:IsShown() then
+                -- Get auraInstanceID from the buff frame
+                local auraInstanceID = buffFrame.auraInstanceID
+
+                -- Create buff data
+                local buffData = {
+                    frame = buffFrame,
+                    frameName = buffFrameName,
+                    index = buffIndex,
+                    auraInstanceID = auraInstanceID
+                }
+
+                -- Check if this auraInstanceID existed before
+                local previousBuff = previousBuffMap[auraInstanceID]
+                if previousBuff then
+                    buffData.keyData = previousBuff.keyData
+                    buffData.addedAt = previousBuff.addedAt                
+                    buffFrame.keyData = previousBuff.keyData
+                end
+
+                table.insert(buffFramesByParty[partyUnit], buffData)
+            else
+                -- Buffs are sequential, stop when we hit a hidden one
+                break
+            end
+        end
+    end
+    DevTool:AddData({
+        event = event,
+        unit = unit,
+        data = data,
+        keyPressData = keyPressData,
+        previousBuffFrames = previousBuffFrames,
+        newBuffFrames = buffFramesByParty,
+        previousBuffMap  = previousBuffMap
+    }, "* aura added - what are we working with")
+    local newFrameHasBeenCreated = 
+        (
+            previousBuffFrames["party1"]
+            + previousBuffFrames["party2"]
+            + previousBuffFrames["party3"]
+            + previousBuffFrames["party4"]
+            + previousBuffFrames["party5"]
+        )
+        < (
+            #buffFramesByParty["party1"]
+            + #buffFramesByParty["party2"]
+            + #buffFramesByParty["party3"]
+            + #buffFramesByParty["party4"]
+            + #buffFramesByParty["party5"]
+        )
+    -- Detect which auras actually created new frames
+    local newFrameAuras = {}
+    if isUserAction and data.addedAuras then
+        for _, auraInfo in ipairs(data.addedAuras) do
+            -- Check if this auraInstanceID is new (wasn't in previousBuffMap)
+            if newFrameHasBeenCreated then
+                table.insert(newFrameAuras, auraInfo)
+                DevTool:AddData({
+                    auraInfo = auraInfo,
+                    action = "NEW FRAME DETECTED"
+                }, "    - AURA created new frame")
+            end
+        end
+    end
+
+    -- Only assign keys to auras that created new frames
+    local keyAssignments = {}
+    if #newFrameAuras > 0 then
+        for _, auraInfo in ipairs(newFrameAuras) do
+            local differentThanLastAura = lastAura ~= nil and lastAura.spellId ~= auraInfo.spellId
+            
+            if differentThanLastAura then
+                -- Different spell - pull and remove key from the list
+                if #keyPressData.keysAwaitingBuffPairing > 0 then
+                    table.remove(keyPressData.keysAwaitingBuffPairing, 1)
+                    local keyData = deepClone(keyPressData.keysAwaitingBuffPairing[1])
+                    keyAssignments[auraInfo.auraInstanceID] = keyData
+                    DevTool:AddData({
+                        auraInfo = auraInfo,
+                        keyPressData = deepClone(keyPressData),
+                        keyData,
+                        action = "PULLED and REMOVED key for new spell"
+                    }, "        - arua frame from NEW SPELL - Key assigned and removed")
+                end
+            else
+                -- Same spell as previous - just read the key (don't remove)
+                if #keyPressData.keysAwaitingBuffPairing > 0 then
+                    local keyData = deepClone(keyPressData.keysAwaitingBuffPairing[1])
+                    keyAssignments[auraInfo.auraInstanceID] = keyData
+                    DevTool:AddData({
+                        auraInfo = auraInfo,
+                        keyPressData = deepClone(keyPressData),
+                        keyData,
+                        action = "READ key for same spell (not removed)"
+                    }, "        - aura frame from SAME SPELL - Key read only")
+                end
+            end
+            
+            lastAura = auraInfo
+        end
+
+        -- Apply key assignments to the actual buff frames
+        for partyUnit, buffs in pairs(buffFramesByParty) do
+            for _, buffData in ipairs(buffs) do
+                if keyAssignments[buffData.auraInstanceID] then
+                    buffData.keyData = keyAssignments[buffData.auraInstanceID]
+                    buffData.addedAt = GetTime()
+                    buffData.frame.keyData = keyAssignments[buffData.auraInstanceID]
+                end
+            end
+        end
+    end
+
+    -- Compare current state vs previous state to detect changes
+    local changes = {}
+    local hasChanges = false
+
+    -- Build sets of current and previous auraInstanceIDs
+    local currentAuraIDs = {}
+    local previousAuraIDs = {}
+
+    for partyUnit, buffs in pairs(buffFramesByParty) do
+        for _, buffData in ipairs(buffs) do
+            if buffData.auraInstanceID then
+                currentAuraIDs[buffData.auraInstanceID] = {
+                    partyUnit = partyUnit,
+                    buff = buffData
+                }
+            end
+        end
+    end
+
+    for auraInstanceID, buffData in pairs(previousBuffMap) do
+        previousAuraIDs[auraInstanceID] = true
+    end
+
+    -- Detect added buffs (by auraInstanceID)
+    for auraInstanceID, data in pairs(currentAuraIDs) do
+        if not previousAuraIDs[auraInstanceID] then
+            hasChanges = true
+            table.insert(changes, {
+                type = "added",
+                partyUnit = data.partyUnit,
+                buff = data.buff
+            })
+        end
+    end
+
+    -- Detect removed buffs (by auraInstanceID)
+    for auraInstanceID, _ in pairs(previousAuraIDs) do
+        if not currentAuraIDs[auraInstanceID] then
+            hasChanges = true
+            local buffData = previousBuffMap[auraInstanceID]
+            table.insert(changes, {
+                type = "removed",
+                auraInstanceID = auraInstanceID,
+                buff = buffData
+            })
+        end
+    end
+    DevTool:AddData({
+        aurasFromEvent = data.addedAuras,
+        previousTotalFrames = (previousBuffFrames["party1"] or 0) + (previousBuffFrames["party2"] or 0) + (previousBuffFrames["party3"] or 0) + (previousBuffFrames["party4"] or 0) + (previousBuffFrames["party5"] or 0),
+        newTotalFrames = #buffFramesByParty["party1"] + #buffFramesByParty["party2"] + #buffFramesByParty["party3"] + #buffFramesByParty["party4"] + #buffFramesByParty["party5"],
+        previousByParty = previousBuffFrames,
+        newByParty = {
+            party1 = #buffFramesByParty["party1"],
+            party2 = #buffFramesByParty["party2"], 
+            party3 = #buffFramesByParty["party3"],
+            party4 = #buffFramesByParty["party4"],
+            party5 = #buffFramesByParty["party5"]
+        },
+        changes = changes
+    }, "  - end of the aura event")
+    -- Log the changes
+    if hasChanges then
+        local result = ""
+        for index, changes in ipairs(changes) do
+            result = "index: " .. index .. " | Buff auraInstanceID: " .. changes.buff.auraInstanceID .. " | Buff Key: " .. (changes.buff.keyPressed or "none") .. " | Frame auraInstanceID: " .. changes.buff.frame.auraInstanceID .. " | Frame Key: " .. (changes.buff.frame.keyPressed or "none")
+        end
+        --DevTool:AddData(result, "Buff Changes Detected")
+        -- DevTool:AddData({
+        --     originalValues = result,
+        --     changes = changes,
+        --     currentState = buffFramesByParty
+        -- }, "Buff Changes Detected")
+        -- Reposition buffs after changes detected
+        RepositionAllBuffs()
+
+    end
+    return hasChanges
+end
+
+
+
+
 local function spellCastSucceedHandler(event, unit, cast, spellId)
+    -- DevTool:AddData({
+    --     unit = unit,
+    --     cast = cast,
+    --     spellId = spellId,
+    --     keyPressData = deepClone(keyPressData)
+    -- }, "SPELLCAST_SUCCEEDED")
     if (unit == "player") then
         -- Add spellId to the queue
         table.insert(keyPressData.successfulSpellIds, spellId)
         
-        DevTool:AddData({
-            spellId = spellId,
-            queueLength = #keyPressData.successfulSpellIds
-        }, "SPELLCAST_SUCCEEDED - Added to queue")
-        
-        -- if (spellId == 8936) then
-        --     print("regrowth cast")
-        -- elseif (spellId == 774) then
-        --     print("rejuvenation cast")
-        -- elseif (spellId == 33763) then
-        --     print("lifebloom cast")
-        -- elseif (spellId == 48438) then
-        --     print("wildgrowth cast")
-        -- end
+        -- Check if this matches our pending key
+        if keyPressData.pendingKey then
+            if keyPressData.pendingKeyData.status == "cast_started"
+                or keyPressData.pendingKeyData.status == "activly_casting"
+                or keyPressData.pendingKeyData.status == "raw_key_press"
+            then
+                keyPressData.pendingKeyData.status = "spell_cast_succeeded"
+                
+                -- Only add if it's different from the last key added
+                local lastKeyAdded = keyPressData.keysAwaitingBuffPairing[#keyPressData.keysAwaitingBuffPairing]
+                local isDifferentKey = not lastKeyAdded or lastKeyAdded.key ~= keyPressData.pendingKeyData.key
+                
+                if isDifferentKey then
+                    table.insert(keyPressData.keysAwaitingBuffPairing, keyPressData.pendingKeyData)
+                    -- DevTool:AddData({
+                    --     key = keyPressData.pendingKey,
+                    --     spellId = spellId,
+                    --     status = "Added to queue - different key"
+                    -- }, "SPELLCAST_SUCCEEDED - Key added to queue")
+                else
+                    -- DevTool:AddData({
+                    --     key = keyPressData.pendingKey,
+                    --     spellId = spellId,
+                    --     status = "Skipped - same as last key"
+                    -- }, "SPELLCAST_SUCCEEDED - Key skipped (duplicate)")
+                end
+            end
+        else    
+            -- DevTool:AddData({
+            --     key = keyPressData.pendingKey,
+            --     spellId = spellId,
+            --     status = "Skipped - no pending key"
+            -- }, "SPELLCAST_SUCCEEDED - Key skipped (no pending key)")
+        end
     end
 end
 
 local function spellCastStartHandler(event, unit, cast, spellId)
     if (unit == "player") then
-        -- if (spellId == 8936) then
-        --     print("regrowth cast")
-        -- elseif (spellId == 774) then
-        --     print("rejuvenation cast")
-        -- elseif (spellId == 33763) then
-        --     print("lifebloom cast")
-        -- elseif (spellId == 48438) then
-        --     print("wildgrowth cast")
-        -- end
+        if keyPressData.pendingKey then
+            keyPressData.pendingKeyData.status = "activly_casting"
+            keyPressData.pendingKeyData.spellId = spellId
+        end
     end
 end
 
-local function donk(_, event, unit, data)
-    if (data and data.addedAuras) then
-        for _, auraInfo in ipairs(data.addedAuras) do
-            -- DevTool:AddData({
-            --     auraInfo = auraInfo,
-            -- }, "AURA INFO")
+
+local function spellCastFailedHandler(event, unit, cast, spellId)
+    if (unit == "player") then
+        if keyPressData.pendingKey then
+            -- Clear the pending key since it failed
+            keyPressData.pendingKey = nil
+            keyPressData.pendingKeyData = nil
+        end
+    end
+end
+
+local function spellCastStopHandler(event, unit, cast, spellId)
+    if (unit == "player") then
+        if keyPressData.pendingKey then
+            -- Clear the pending key since it was interrupted
+            keyPressData.pendingKey = nil
+            keyPressData.pendingKeyData = nil
         end
     end
 end
 
 KeyDetector:SetScript("OnEvent", function(self, event, ...)
     if (event == "UNIT_AURA") then
-        handleAuraUpdates(self, event,...)
+        --handleAuraUpdates(self, event,...)
+        donk(self, event, ...)
     end
     if (event == "UNIT_SPELLCAST_SUCCEEDED") then
         spellCastSucceedHandler(event, ...)
     end
-    -- if (event == "UNIT_SPELLCAST_START") then
-    --     donk(event, ...)
-    -- end
+    if (event == "UNIT_SPELLCAST_START") then
+        spellCastStartHandler(event, ...)
+    end
+    if (event == "UNIT_SPELLCAST_FAILED") then
+        spellCastFailedHandler(event, ...)
+    end
+    if (event == "UNIT_SPELLCAST_STOP") then
+        spellCastStopHandler(event, ...)
+    end
 end)
 
 -- Slash commands
@@ -565,6 +868,21 @@ print("|cFF00FF00[KeyDetector]|r Loaded! Use /keydetector or /kd for commands")
 
 
 ]]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
