@@ -4,8 +4,15 @@
 local KeyDetector = CreateFrame("Frame")
 local keyPressData = {
     lastKey = nil,
-    lastKeyPressTime = 0
+    lastKeyPressTime = 0,
+    lastSuccessfulSpellId = nil,
+    successfulSpellIds = {}  -- List of spellIds for queued spells
 }
+
+local batchFrame = CreateFrame("Frame")
+local pendingUpdates = {}
+local batchScheduled = false
+
 
 local mouseOverFrame = nil
 local mouseOverUnit = nil
@@ -103,6 +110,7 @@ end
 
 -- Function to reposition all buffs based on their associated key
 local function RepositionAllBuffs()
+    DevTool:AddData(buffFramesByParty, "Repositioning all buffs")
     for partyNum = 1, 5 do
         local partyUnit = "party" .. partyNum
         local buffs = buffFramesByParty[partyUnit]
@@ -110,7 +118,7 @@ local function RepositionAllBuffs()
             palcements = {}
         }
         if buffs and #buffs > 0 then
-            DevTool:AddData(buffs, "calculating shift for existing buffs")
+            --DevTool:AddData(buffs, "calculating shift for existing buffs")
             -- Store all buff positions first
             local buffPositions = {}
             for i = 1, #buffs do
@@ -127,9 +135,7 @@ local function RepositionAllBuffs()
                     }
                 end
             end
-            -- if partyNum == 2 then
-            --     DevTool:AddData(buffPositions, "buff positions for " .. partyUnit)
-            -- end
+
             -- Track which slots are taken
             local slotAssignments = {}  -- Maps buff index to target slot
             local slotsOccupied = {}    -- Tracks which slots are already assigned
@@ -138,21 +144,37 @@ local function RepositionAllBuffs()
             for i, buffData in ipairs(buffs) do
                 local targetSlot = nil
 
-                if buffData.frame.keyPressed == "R" then
+                if buffData.frame.keyPressed == "R" or buffData.frame.spellId == 774 then
                     result['palcements'][#result['palcements'] + 1] = {
                         buff = buffData,
                         frame = buffData.frame,
                         slot = 1,
-                        immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. buffData.keyPressed .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. buffData.frame.keyPressed
+                        immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. (buffData.keyPressed or "none") .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. (buffData.frame.keyPressed or "none")
                     }
                     targetSlot = 1
-                elseif buffData.frame.keyPressed == "F" then
+                elseif buffData.frame.keyPressed == "F" or buffData.frame.spellId == 8936 then
                     targetSlot = 2
                     result['palcements'][#result['palcements'] + 1] = {
                         buff = buffData,
                         frame = buffData.frame,
                         slot = 2,
-                        immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. buffData.keyPressed .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. buffData.frame.keyPressed
+                        immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. (buffData.keyPressed or "none") .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. (buffData.frame.keyPressed or "none")
+                    }
+                elseif buffData.frame.keyPressed == "F" or buffData.frame.spellId == 33763 then
+                    targetSlot = 3
+                    result['palcements'][#result['palcements'] + 1] = {
+                        buff = buffData,
+                        frame = buffData.frame,
+                        slot = 2,
+                        immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. (buffData.keyPressed or "none") .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. (buffData.frame.keyPressed or "none")
+                    }
+                elseif buffData.frame.keyPressed == "F" or buffData.frame.spellId == 48438 then
+                    targetSlot = 4
+                    result['palcements'][#result['palcements'] + 1] = {
+                        buff = buffData,
+                        frame = buffData.frame,
+                        slot = 2,
+                        immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. (buffData.keyPressed or "none") .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. (buffData.frame.keyPressed or "none")
                     }
                 end
 
@@ -172,7 +194,7 @@ local function RepositionAllBuffs()
                                 buff = buffData,
                                 frame = buffData.frame,
                                 slot = slot,
-                                immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. buffData.keyPressed .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. buffData.frame.keyPressed
+                                immutableData = "index: " .. i .. " | Buff auraInstanceID: " .. buffData.auraInstanceID .. " | Buff Key: " .. (buffData.keyPressed or "none") .. " | Frame auraInstanceID: " .. buffData.frame.auraInstanceID .. " | Frame Key: " .. (buffData.frame.keyPressed or "none")
                             }
                             slotAssignments[i] = slot
                             slotsOccupied[slot] = true
@@ -182,12 +204,6 @@ local function RepositionAllBuffs()
                 end
             end
 
-            DevTool:AddData({
-                result = result,
-                slotAssignments = slotAssignments,
-                slotsOccupied = slotsOccupied,
-                buffs = buffs
-            }, "Slot assignments for " .. partyUnit)
 
             -- Third pass: Move buffs to their assigned slots
             for i, buffData in ipairs(buffs) do
@@ -195,18 +211,6 @@ local function RepositionAllBuffs()
                 -- TODO: Maybe dont use buff positions, instead use the slot number to calculate the position
                 if targetSlot then
                     local currentFrame = buffData.frame
-                    DevTool:AddData({
-                        targetSlot = targetSlot,
-                        buffPositions = buffPositions,
-                        buffData = buffData,
-                    }, 'repositioning buff')
-                    -- DevTool:AddData({
-                    --     partyUnit = partyUnit,
-                    --     buffName = buffData.name,
-                    --     keyPressed = buffData.keyPressed or "none",
-                    --     currentIndex = buffData.index,
-                    --     targetSlot = targetSlot
-                    -- }, "Repositioning buff")
 
                     -- Move the buff to the target slot position
                     -- currentFrame:ClearAllPoints()
@@ -224,8 +228,8 @@ local function RepositionAllBuffs()
     end
 end
 
--- Main logic to handle new buffs
-local function handleAuraUpdates(_, event, unit, data)
+-- Main logic to handle new buffs (immediate processing)
+local function handleAuraUpdatesImmediate(event, unit, data, sharedSpellId)
     -- Check if this event has added or updated auras (regardless of timing)
     if not unit:find("party") and not unit:find("player") then return end
     local isUserAction = false
@@ -234,25 +238,24 @@ local function handleAuraUpdates(_, event, unit, data)
         isUserAction = true
     end
 
-    -- DevTool:AddData({
-    --     event = event,
-    --     unit = unit,
-    --     isUserAction = isUserAction,
-    --     keyPressed = keyPressData.lastKey,
-    --     hasAddedAuras = data and data.addedAuras ~= nil,
-    --     hasUpdatedAuras = data and data.updatedAuraInstanceIDs ~= nil
-    -- }, "Event Info: " .. (unit or "unknown"))
-
-    -- Build a map of auraInstanceID to keyPressed from data.addedAuras
-    local newAuraKeys = {}
+    -- Build a map of auraInstanceID to spellId from data.addedAuras
+    local newAuraSpells = {}
     if isUserAction and data.addedAuras then
+        --by pulling the spell id here, its assumed all added auras of this event are from the same spell (like wild growth)
         for _, auraInfo in ipairs(data.addedAuras) do
             if auraInfo.auraInstanceID then
-                newAuraKeys[auraInfo.auraInstanceID] = keyPressData.lastKey
+                -- Use the shared spellId from the batch
+                if sharedSpellId then
+                    newAuraSpells[auraInfo.auraInstanceID] = sharedSpellId
+                    DevTool:AddData({
+                        auraInfo = auraInfo,
+                        assignedSpellId = sharedSpellId,
+                        remainingInQueue = #keyPressData.successfulSpellIds
+                    }, "AURA added - Assigned spellId from queue")
+                end
             end
         end
     end
-
     -- Store previous state before scanning (map by auraInstanceID)
     local previousBuffMap = {}
     for partyUnit, buffs in pairs(buffFramesByParty) do
@@ -290,14 +293,19 @@ local function handleAuraUpdates(_, event, unit, data)
                 -- Check if this auraInstanceID existed before
                 local previousBuff = previousBuffMap[auraInstanceID]
                 if previousBuff then
-                    -- Preserve keyPressed and addedAt from previous state
-                    buffData.keyPressed = previousBuff.keyPressed
+                    -- Preserve spellId and addedAt from previous state
+                    buffData.spellId = previousBuff.spellId
                     buffData.addedAt = previousBuff.addedAt
-                    buffFrame.keyPressed = previousBuff.keyPressed
-                elseif newAuraKeys[auraInstanceID] then
-                    -- This is a newly added aura - assign the key
-                    buffFrame.keyPressed = newAuraKeys[auraInstanceID]
-                    buffData.keyPressed = newAuraKeys[auraInstanceID]
+                    buffFrame.spellId = previousBuff.spellId
+                elseif newAuraSpells[auraInstanceID] then
+                    -- This is a newly added aura - assign the spellId
+                    buffFrame.spellId = newAuraSpells[auraInstanceID]
+                    buffData.spellId = newAuraSpells[auraInstanceID]
+                    buffData.addedAt = GetTime()
+                elseif sharedSpellId then
+                    -- This might be a new buff from the same spell batch
+                    buffFrame.spellId = sharedSpellId
+                    buffData.spellId = sharedSpellId
                     buffData.addedAt = GetTime()
                 end
 
@@ -361,20 +369,74 @@ local function handleAuraUpdates(_, event, unit, data)
     if hasChanges then
         local result = ""
         for index, changes in ipairs(changes) do
-            result = "index: " .. index .. " | Buff auraInstanceID: " .. changes.buff.auraInstanceID .. " | Buff Key: " .. changes.buff.keyPressed .. " | Frame auraInstanceID: " .. changes.buff.frame.auraInstanceID .. " | Frame Key: " .. changes.buff.frame.keyPressed
+            result = "index: " .. index .. " | Buff auraInstanceID: " .. changes.buff.auraInstanceID .. " | Buff Key: " .. (changes.buff.keyPressed or "none") .. " | Frame auraInstanceID: " .. changes.buff.frame.auraInstanceID .. " | Frame Key: " .. (changes.buff.frame.keyPressed or "none")
         end
         --DevTool:AddData(result, "Buff Changes Detected")
-        DevTool:AddData({
-            originalValues = result,
-            changes = changes,
-            currentState = buffFramesByParty
-        }, "Buff Changes Detected")
+        -- DevTool:AddData({
+        --     originalValues = result,
+        --     changes = changes,
+        --     currentState = buffFramesByParty
+        -- }, "Buff Changes Detected")
         -- Reposition buffs after changes detected
-        RepositionAllBuffs()
+        -- RepositionAllBuffs()
+
     end
+    return hasChanges
 end
 
+local function processBatchedUpdates()
+    -- Pull ONE spellId for entire batch
+    local spellId = table.remove(keyPressData.successfulSpellIds)
+    
+    -- Process all pending updates with the same spellId
 
+    if spellId then
+        DevTool:AddData({
+            spellId = spellId,
+            pendingUpdates = pendingUpdates
+        }, "Processing batched updates")
+        local hasChanges = false
+        for _, updateData in ipairs(pendingUpdates) do
+            local auraUpdateProducedChange = handleAuraUpdatesImmediate(updateData.event, updateData.unit, updateData.data, spellId)
+            if auraUpdateProducedChange then
+                hasChanges = true
+            end
+        end
+        if hasChanges then
+            RepositionAllBuffs()
+        end
+    end
+    
+    -- Clear batch
+    pendingUpdates = {}
+    batchScheduled = false
+end
+
+local function handleAuraUpdates(_, event, unit, data)
+    -- Add this call to the batch instead of processing immediately
+    if (unit:find("party") or unit:find("player")) and (data.addedAuras or data.updatedAuraInstanceIDs) then
+        table.insert(pendingUpdates, {
+            event = event,
+            unit = unit,
+            data = data
+        })
+        DevTool:AddData({
+            event = event,
+            unit = unit,
+            data = data
+        }, "    -- added to pending updates table")
+        -- Schedule processing on the NEXT frame (only once per batch)
+        if not batchScheduled then
+            batchScheduled = true
+            DevTool:AddData("", "    -- creating the schedule on update")
+            batchFrame:SetScript("OnUpdate", function(self)
+                self:SetScript("OnUpdate", nil)  -- Remove the handler after one run
+                DevTool:AddData(pendingUpdates, "    -- schedul update callback - going to procesBatchedUdates()")
+                processBatchedUpdates()
+            end)
+        end
+    end
+end
 
 -- Register for key events
 KeyDetector:SetPropagateKeyboardInput(true)
@@ -397,23 +459,50 @@ end)
 
 KeyDetector:RegisterEvent("UNIT_AURA")
 KeyDetector:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
+KeyDetector:RegisterEvent("UNIT_SPELLCAST_START")
 
-local function doop(event, unit, cast, spellId)
+local function spellCastSucceedHandler(event, unit, cast, spellId)
     if (unit == "player") then
+        -- Add spellId to the queue
+        table.insert(keyPressData.successfulSpellIds, spellId)
+        
         DevTool:AddData({
-            unit = unit,
-            cast = cast,
-            spellId = spellId
-        }, "SPELLCAST_SUCCEEDED") 
+            spellId = spellId,
+            queueLength = #keyPressData.successfulSpellIds
+        }, "SPELLCAST_SUCCEEDED - Added to queue")
+        
+        -- if (spellId == 8936) then
+        --     print("regrowth cast")
+        -- elseif (spellId == 774) then
+        --     print("rejuvenation cast")
+        -- elseif (spellId == 33763) then
+        --     print("lifebloom cast")
+        -- elseif (spellId == 48438) then
+        --     print("wildgrowth cast")
+        -- end
+    end
+end
+
+local function spellCastStartHandler(event, unit, cast, spellId)
+    if (unit == "player") then
+        -- if (spellId == 8936) then
+        --     print("regrowth cast")
+        -- elseif (spellId == 774) then
+        --     print("rejuvenation cast")
+        -- elseif (spellId == 33763) then
+        --     print("lifebloom cast")
+        -- elseif (spellId == 48438) then
+        --     print("wildgrowth cast")
+        -- end
     end
 end
 
 local function donk(_, event, unit, data)
     if (data and data.addedAuras) then
         for _, auraInfo in ipairs(data.addedAuras) do
-            DevTool:AddData({
-                auraInfo = auraInfo,
-            }, "AURA INFO")
+            -- DevTool:AddData({
+            --     auraInfo = auraInfo,
+            -- }, "AURA INFO")
         end
     end
 end
@@ -423,8 +512,11 @@ KeyDetector:SetScript("OnEvent", function(self, event, ...)
         handleAuraUpdates(self, event,...)
     end
     if (event == "UNIT_SPELLCAST_SUCCEEDED") then
-        doop(event, ...)
+        spellCastSucceedHandler(event, ...)
     end
+    -- if (event == "UNIT_SPELLCAST_START") then
+    --     donk(event, ...)
+    -- end
 end)
 
 -- Slash commands
@@ -473,3 +565,17 @@ print("|cFF00FF00[KeyDetector]|r Loaded! Use /keydetector or /kd for commands")
 
 
 ]]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
